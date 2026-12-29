@@ -24,8 +24,6 @@
 
 // HW2 Task 1: write the FIFO. Remove the lint waiver and the tie-offs
 // below when you do.
-/* verilator lint_off UNUSEDSIGNAL */
-/* verilator lint_off UNUSEDPARAM */
 module fifo #(parameter WIDTH = 8, parameter DEPTH = 16) (
   input  logic                     clk, reset,
   input  logic                     Push,
@@ -34,12 +32,56 @@ module fifo #(parameter WIDTH = 8, parameter DEPTH = 16) (
   output logic [WIDTH-1:0]         Dout,
   output logic                     Empty, Full,
   output logic [$clog2(DEPTH):0]   Level);
-/* verilator lint_on UNUSEDPARAM */
-/* verilator lint_on UNUSEDSIGNAL */
 
-  assign Dout  = '0;
-  assign Empty = 1'b1;
-  assign Full  = 1'b0;
-  assign Level = '0;
+  localparam DEPTH_LEN = $clog2(DEPTH);
+
+  // Push and Pop indexes
+  logic [DEPTH_LEN-1:0] PushIx, PopIx, NextPopIx, NextPushIx;
+  assign NextPopIx = 32'(PopIx) == DEPTH - 1 ? 0 : PopIx + 1;
+  assign NextPushIx = 32'(PushIx) == DEPTH - 1 ? 0 : PushIx + 1;
+
+  logic [WIDTH-1:0] Memory [DEPTH-1:0];
+
+  // Full and empty are dependant only on level
+  assign Dout  = Memory[PopIx];
+  assign Empty = 32'(Level) == 0;
+  assign Full  = 32'(Level) == DEPTH;
+
+  always_ff @(posedge clk) begin
+    if (reset) begin
+      Level <= 0;
+      PushIx <= 0;
+      PopIx <= 0;
+    end
+    else if (Push && Pop) begin
+      if (~Full && ~Empty) begin
+        // Level doesn't change on normal push && pop
+        PushIx <= NextPushIx;
+        Memory[PushIx] <= Din;
+        PopIx <= NextPopIx;
+      end
+      else if (Empty) begin
+        // Push and Pop in the same cycle when the FIFO is empty =>
+        //    store the new entry and ignore the pop.
+        Memory[PushIx] <= Din;
+        PushIx <= NextPushIx;
+        Level <= Level + 1;
+      end
+      else if (Full) begin
+        // Push while Full is ignored, even if Pop is high in the same cycle.
+        Level <= Level - 1;
+        PopIx <= NextPopIx;
+      end
+    end
+    else if (Push && ~Full) begin
+      Memory[PushIx] <= Din;
+      PushIx <= NextPushIx;
+      Level <= Level + 1;
+    end
+    else if (Pop && ~Empty) begin
+      PopIx <= NextPopIx;
+      Level <= Level - 1;
+    end
+  end
 
 endmodule
