@@ -41,15 +41,22 @@ module uart (input  logic        clk, reset,
   localparam logic [4:0] TXREG  = 5'd2;
   localparam logic [4:0] RXREG  = 5'd3;
   localparam logic [4:0] STATUS = 5'd4;
+  localparam logic [4:0] LEVEL  = 5'd5;
   // HW2 Task 1: the LEVEL register (0x14) needs an index here.
 
   logic        Accept, WeQ;
   logic [4:0]  AddrQ;
   logic [31:0] ByteMask, MaskedWdata;
-  logic        WrConf, WrSpeed, WrTx, RdRx;
-  logic [31:0] Conf, Speed, TxData, RxData, Status;
-  logic        TxStartQ, TxDone, TxEmpty, RxDone, RxEmpty;
-  logic [7:0]  RxByte;
+  logic        WrConf, WrSpeed, WrTx;
+  logic        TxFifoPush, TxFifoPop, RxFifoPush, RxFifoPop;
+  logic [31:0] Conf, Speed, Status, FifoLevel;
+  logic        TxDone, TxBusy, RxDone;
+  logic [7:0]  TxFifoOut, RxFifoIn, RxFifoOut;
+  logic [4:0]  TxFifoLen, RxFifoLen;
+  logic        TxFifoEmpty, TxFifoFull, RxFifoEmpty, RxFifoFull;
+  logic        TxOverflow, RxOverrun;
+  logic        TxBusyQ, TxStartPulse;
+
 
   // ---------------------------------------------------------------
   // OBI slave interface
@@ -73,22 +80,53 @@ module uart (input  logic        clk, reset,
   assign ByteMask    = {{8{ObiBe[3]}}, {8{ObiBe[2]}}, {8{ObiBe[1]}}, {8{ObiBe[0]}}};
   assign MaskedWdata = ObiWdata & ByteMask;
 
-  assign WrConf  = Accept & ObiWe & (ObiAddr[6:2] == CONF);
-  assign WrSpeed = Accept & ObiWe & (ObiAddr[6:2] == SPEED);
-  assign WrTx    = Accept & ObiWe & (ObiAddr[6:2] == TXREG);
+  assign WrConf     = Accept & ObiWe & (ObiAddr[6:2] == CONF);
+  assign WrSpeed    = Accept & ObiWe & (ObiAddr[6:2] == SPEED);
+  assign WrTx       = Accept & ObiWe & (ObiAddr[6:2] == TXREG);
+
+  // Only push/pop when FIFO state allows (just to be sure)
+  assign TxFifoPush = WrTx & ~TxFifoFull;
+  assign RxFifoPush = RxDone & ~RxFifoFull;
+
+  // Pop TX FIFO when a frame finishes (and FIFO is non-empty);
+  // pop RX FIFO in the response phase when reading RXREG.
+  assign TxFifoPop  = TxStartPulse;
+  assign RxFifoPop  = ObiRvalid & ~WeQ & (AddrQ == RXREG) & ~RxFifoEmpty;
 
   flopenr #(32) confreg(.clk(clk), .reset(reset), .en(WrConf),
                         .D(MaskedWdata), .Q(Conf));
   flopenr #(32) speedreg(.clk(clk), .reset(reset), .en(WrSpeed),
                          .D(MaskedWdata), .Q(Speed));
 
+  // Sticky overflow
+  always_ff @(posedge clk) begin
+    if (reset) begin
+      TxOverflow <= 1'b0;
+      RxOverrun  <= 1'b0;
+    end else begin
+      if (Accept & ObiWe & (ObiAddr[6:2] == STATUS)) begin
+        if (MaskedWdata[5]) TxOverflow <= 1'b0;
+        if (MaskedWdata[4]) RxOverrun  <= 1'b0;
+      end
+
+      if (WrTx & TxFifoFull)   TxOverflow <= 1'b1;
+      if (RxDone & RxFifoFull) RxOverrun  <= 1'b1;
+    end
+  end
+
   // HW2 Task 1: replace this one-word TX buffer by a TX FIFO. A write
   // that finds it full is dropped and sets the sticky TX_OVERFLOW.
   // TX buffer: loaded by a write, emptied when the transmitter is done
-  interface_circuit #(.DATA_WIDTH(32)) txbuf(
-    .clock(clk), .reset(reset), .r_input(ObiWdata),
-    .write_req(WrTx), .read_req(TxDone),
-    .rx_empty(TxEmpty), .r_out(TxData));
+  // interface_circuit #(.DATA_WIDTH(32)) txbuf(
+  //   .clock(clk), .reset(reset), .r_input(ObiWdata),
+  //   .write_req(WrTx), .read_req(TxDone),
+  //   .rx_empty(TxEmpty), .r_out(TxData));
+  fifo #(.WIDTH(8), .DEPTH(16)) tx_fifo (
+    .clk(clk), .reset(reset),
+    .Din(MaskedWdata[7:0]), .Push(TxFifoPush),
+    .Dout(TxFifoOut),       .Pop(TxFifoPop),
+    .Level(TxFifoLen),      .Empty(TxFifoEmpty), .Full(TxFifoFull)
+  );
 
   // ---------------------------------------------------------------
   // read: selected in the response phase
@@ -96,33 +134,49 @@ module uart (input  logic        clk, reset,
   // Reading RX pops the buffer. The pop is done in the response phase,
   // together with the data being returned, so a byte arriving in the
   // address-phase cycle cannot replace the byte being read.
-  assign RdRx = ObiRvalid & ~WeQ & (AddrQ == RXREG);
 
   // HW2 Task 1: replace this one-word RX buffer by an RX FIFO. A byte
   // that arrives while it is full is dropped and sets the sticky
   // RX_OVERRUN.
   // RX buffer: loaded by the receiver, emptied by a read of RX
-  interface_circuit #(.DATA_WIDTH(32)) rxbuf(
-    .clock(clk), .reset(reset), .r_input({24'b0, RxByte}),
-    .write_req(RxDone), .read_req(RdRx),
-    .rx_empty(RxEmpty), .r_out(RxData));
+  // interface_circuit #(.DATA_WIDTH(32)) rxbuf(
+  //   .clock(clk), .reset(reset), .r_input({24'b0, RxByte}),
+  //   .write_req(RxDone), .read_req(RdRx),
+  //   .rx_empty(RxEmpty), .r_out(RxData));
+fifo #(.WIDTH(8), .DEPTH(16)) rx_fifo (
+    .clk(clk), .reset(reset),
+    .Din(RxFifoIn),         .Push(RxFifoPush),
+    .Dout(RxFifoOut),       .Pop(RxFifoPop),
+    .Level(RxFifoLen),      .Empty(RxFifoEmpty), .Full(RxFifoFull)
+  );
 
   // HW2 Task 1: the new STATUS bits (TX_FULL, RX_FULL, RX_OVERRUN,
   // TX_OVERFLOW) and the LEVEL register. STATUS bits 4 and 5 are
   // cleared by writing 1 to them.
-  assign Status = {30'b0, ~RxEmpty, TxEmpty};
+  assign Status = {
+    26'b0,
+    TxOverflow,
+    RxOverrun,
+    RxFifoFull,
+    TxFifoFull,
+    ~RxFifoEmpty,
+    TxFifoEmpty
+  };
+  assign FifoLevel = {11'b0, RxFifoLen, 11'b0, TxFifoLen};
 
-  always_comb begin
-    ObiRdata = '0;
-    if (ObiRvalid & ~WeQ)
+always_comb begin
+    ObiRdata = 32'b0;
+    if (ObiRvalid & ~WeQ) begin
       case (AddrQ)
         CONF:    ObiRdata = Conf;
         SPEED:   ObiRdata = Speed;
-        TXREG:   ObiRdata = TxData;
-        RXREG:   ObiRdata = RxData;
+        TXREG:   ObiRdata = TxFifoEmpty ? 32'b0 : {24'b0, TxFifoOut};
+        RXREG:   ObiRdata = RxFifoEmpty ? 32'b0 : {24'b0, RxFifoOut};
         STATUS:  ObiRdata = Status;
-        default: ObiRdata = '0;
+        LEVEL:   ObiRdata = FifoLevel;
+        default: ObiRdata = 32'b0;
       endcase
+    end
   end
 
   // ---------------------------------------------------------------
@@ -138,13 +192,25 @@ module uart (input  logic        clk, reset,
   // Verified in tb/unit/uart: frames=['0x0','0xa3'] before the fix,
   // ['0xa3','0x5c'] after. Delaying tx_start lets the FSM sample the
   // buffer after it has updated.
-  flopenr #(1) txstartreg(.clk(clk), .reset(reset), .en(1'b1),
-                          .D(WrTx), .Q(TxStartQ));
+  always_ff @(posedge clk) begin
+    if (reset) TxBusyQ <= 1'b0;
+    else       TxBusyQ <= TxBusy;
+  end
 
+  logic TxStarted;
+
+  always_ff @(posedge clk) begin
+    if (reset) TxStarted <= 1'b0;
+    else       TxStarted <= TxStartPulse;
+  end
+
+  assign TxStartPulse = ~TxFifoEmpty & ~TxBusy & ~TxStarted;
+  // assign TxStartPulse = ~TxFifoEmpty & ~TxBusy;
   uart_system uart_inst(
     .clock(clk), .reset(reset), .limit(Speed),
-    .tx_start(TxStartQ), .rx_start(1'b1),
-    .data_in(TxData[7:0]), .tx(Tx), .tx_done(TxDone),
-    .rx(Rx), .data_out(RxByte), .rx_done(RxDone));
+    .tx_start(TxStartPulse), .rx_start(1'b1),
+    .data_in(TxFifoOut), .tx(Tx), .tx_done(TxDone), .tx_busy(TxBusy),
+    .rx(Rx), .data_out(RxFifoIn), .rx_done(RxDone)
+  );
 
 endmodule

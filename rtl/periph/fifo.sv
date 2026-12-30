@@ -22,7 +22,7 @@
 // Date:
 ///////////////////////////////////////////////////////////////////////
 
-// HW2 Task 1: write the FIFO. Remove the lint waiver and the tie-offs
+// Done ... HW2 Task 1: write the FIFO. Remove the lint waiver and the tie-offs
 // below when you do.
 module fifo #(parameter WIDTH = 8, parameter DEPTH = 16) (
   input  logic                     clk, reset,

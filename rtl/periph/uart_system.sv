@@ -7,6 +7,7 @@ module uart_system(
     input logic rx_start,
     input logic [7:0] data_in,
     output logic tx,
+    output logic tx_busy,
     output logic tx_done,
     input logic rx,
     output logic [7:0] data_out,
@@ -21,7 +22,7 @@ module uart_system(
         .Data(data_in),
         .Limit(limit),
         .Tx(tx),
-        .Busy(),
+        .Busy(tx_busy),
         .Done(tx_done)
     );
 
