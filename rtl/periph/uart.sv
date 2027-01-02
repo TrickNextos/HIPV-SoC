@@ -170,7 +170,7 @@ always_comb begin
       case (AddrQ)
         CONF:    ObiRdata = Conf;
         SPEED:   ObiRdata = Speed;
-        TXREG:   ObiRdata = TxFifoEmpty ? 32'b0 : {24'b0, TxFifoOut};
+        TXREG:   ObiRdata = 32'b0;
         RXREG:   ObiRdata = RxFifoEmpty ? 32'b0 : {24'b0, RxFifoOut};
         STATUS:  ObiRdata = Status;
         LEVEL:   ObiRdata = FifoLevel;

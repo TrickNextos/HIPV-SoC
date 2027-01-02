@@ -20,9 +20,8 @@ void uart_init(uint32_t baud)
 
 void uart_putc(char c)
 {
-    /* HW2 Task 1: with the TX FIFO, wait only while it is full. */
-    while (!(UART_STATUS & UART_STATUS_TX_EMPTY))
-        ;                       /* wait for the transmit buffer */
+    while (UART_STATUS & UART_STATUS_TX_FULL)
+        ;                       /* wait for space in the TX FIFO */
     UART_TX = (uint8_t)c;
 }
 
